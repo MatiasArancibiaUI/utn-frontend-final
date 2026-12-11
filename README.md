@@ -121,6 +121,8 @@ con anon y lea con un usuario autenticado.
    cuenta con la clave anon (que es pública).
 2. Authentication → **Users** → **Add user** → **Create new user**: email del docente, una contraseña segura y
    **Auto Confirm User** activado (email confirmado). Pasale la contraseña por un canal privado.
+   Para entrar con un nombre de usuario en vez de un email, creá la cuenta como `usuario@tif.local` (por ejemplo
+   `admin2026@tif.local`): el login agrega `@tif.local` cuando lo que se escribe no tiene `@`.
 
 No se crean usuarios ni contraseñas desde el código, y ninguna credencial va a un repositorio.
 

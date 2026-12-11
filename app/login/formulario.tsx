@@ -3,14 +3,14 @@
 import { useActionState } from "react";
 import { iniciarSesion, type EstadoLogin } from "@/app/acciones";
 
-const inicial: EstadoLogin = { error: null, email: "" };
+const inicial: EstadoLogin = { error: null, usuario: "" };
 
 export function FormularioLogin() {
   const [estado, accion, enviando] = useActionState(iniciarSesion, inicial);
 
   return (
     <form action={accion} className="mt-6 flex flex-col gap-4">
-      <Campo label="Email" name="email" type="email" autoComplete="email" defaultValue={estado.email} />
+      <Campo label="Usuario o email" name="usuario" type="text" autoComplete="username" defaultValue={estado.usuario} />
       <Campo label="Contraseña" name="password" type="password" autoComplete="current-password" />
       {estado.error && (
         <p role="alert" className="rounded-[10px] bg-danger/10 px-3 py-2 text-[12px] text-danger">
