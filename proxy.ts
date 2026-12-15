@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { endurecerCookie } from "@/lib/supabase/cookies";
 
 // Toda ruta exige sesión salvo /login. La base además protege los datos con RLS:
 // sin sesión, la clave anon no puede leer nada del esquema tif.
@@ -15,7 +16,7 @@ export async function proxy(request: NextRequest) {
         setAll: (lista) => {
           lista.forEach(({ name, value }) => request.cookies.set(name, value));
           respuesta = NextResponse.next({ request });
-          lista.forEach(({ name, value, options }) => respuesta.cookies.set(name, value, options));
+          lista.forEach(({ name, value, options }) => respuesta.cookies.set(name, value, endurecerCookie(options)));
         },
       },
     },

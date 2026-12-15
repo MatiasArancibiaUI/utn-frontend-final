@@ -5,9 +5,10 @@ operaciones ganadoras de las perdedoras y qué reglas de Stop Loss / Take Profit
 
 - **Datos:** Supabase, esquema `tif`. La fuente de verdad del esquema y el pipeline que lo actualiza están en
   [`MatiasArancibiaUI/utn-dataset-final`](https://github.com/MatiasArancibiaUI/utn-dataset-final).
-- **Acceso:** con usuario y contraseña (Supabase Auth). Sin sesión no se ve ningún dato: lo impiden el servidor
-  (`proxy.ts`) y la base (RLS solo para `authenticated`).
-- El repositorio es público: no contiene credenciales, montos, números de orden ni datos crudos.
+- **Acceso:** con usuario y contraseña (Supabase Auth) y captcha de Cloudflare Turnstile. Solo entran las cuentas
+  autorizadas en `tif.lectores`: lo controlan el servidor (`proxy.ts` y el login) y la base (RLS).
+- El repositorio es público: no contiene credenciales, montos, números de orden ni datos crudos. Ver
+  [Seguridad](#seguridad).
 
 ## Pantallas
 
@@ -30,9 +31,11 @@ gráficos en SVG propio · íconos `react-icons/io5` · fuentes Inter y TASA Orb
 ```
 proxy.ts                    sesión: sin usuario redirige a /login (en Next 16, middleware se llama proxy)
 app/login/                  formulario de ingreso (sin registro)
-app/acciones.ts             server actions: iniciar y cerrar sesión
+app/acciones.ts             server actions: iniciar sesión (validación, captcha, lector autorizado) y cerrarla
 app/(panel)/                las 5 pantallas, con sidebar en escritorio y tabs abajo en mobile
 lib/supabase/server.ts      cliente con la sesión del usuario y db: { schema: 'tif' }
+lib/supabase/cookies.ts     cookies de sesión httpOnly, Secure, SameSite=Lax, 8 h sin actividad
+next.config.ts              encabezados de seguridad (CSP, HSTS, X-Frame-Options, etc.)
 lib/datos.ts                una función por consulta
 lib/formato.ts              formato es-AR propio: "−0,21 %", "61,9 %", "06/04/2026"
 components/ui/              card, métrica, skeleton, estados vacío y error
@@ -46,14 +49,16 @@ hay filas y un estado de error si la consulta falla, sin romper el resto de la p
 
 ## Variables de entorno
 
-Solo dos, ambas públicas (van al navegador):
+Las tres son públicas (van al navegador):
 
 | Variable | Valor |
 |---|---|
 | `NEXT_PUBLIC_SUPABASE_URL` | Project Settings → API → Project URL |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Project Settings → API Keys → clave `anon` o `publishable` |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Project Settings → API Keys → clave `publishable` (o la `anon` legacy) |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Cloudflare → Turnstile → Site Key del widget. Vacía: login sin captcha (desarrollo) |
 
-Copiá `.env.example` a `.env.local` (ignorado por git) y completalo. **La clave `service_role` nunca se usa en el front.**
+Copiá `.env.example` a `.env.local` (ignorado por git) y completalo. **La clave `service_role` / `secret` y la Secret
+Key de Turnstile nunca van en el front.**
 
 ## Desarrollo local
 
@@ -74,7 +79,14 @@ psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f dev/datos_prue
 ```
 
 Creá un usuario local desde Supabase Studio (http://127.0.0.1:54323 → Authentication → Add user, con el email
-confirmado). Después:
+confirmado) y autorizalo a leer:
+
+```bash
+psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" \
+  -c "insert into tif.lectores (user_id) select id from auth.users where email = '<email>'"
+```
+
+Después:
 
 ```bash
 npm install
@@ -85,7 +97,7 @@ Si cambia el esquema, regenerá los tipos (nunca selecciones `clave`, aunque apa
 
 ```bash
 npx supabase gen types typescript --local --schema tif > types/database.ts                   # desde utn-dataset-final
-npx supabase gen types typescript --project-id hnplewfvcuvzedmrqzxm --schema tif > types/database.ts  # contra el remoto
+npx supabase gen types typescript --project-id <project-ref> --schema tif > types/database.ts       # contra el remoto
 ```
 
 Chequeos: `npm run lint` y `npm run build`.
@@ -95,58 +107,59 @@ Chequeos: `npm run lint` y `npm run build`.
 
 ## Puesta en producción
 
-### 1. Aplicar la migración de permisos en Supabase
+El orden importa: primero la base (no rompe la versión publicada, porque las cuentas que ya existen quedan
+autorizadas), después el captcha y por último el front.
 
-La migración `20261211140000_lectura_solo_autenticados.sql` de `utn-dataset-final` deja la lectura del esquema `tif`
-solo para usuarios autenticados y le saca a `anon` todo acceso. En este CLI, `supabase db push` apunta por defecto a
-la base **local**: para el proyecto remoto hay que pasar `--remote`.
+### 1. Migraciones de permisos en Supabase
+
+Desde `utn-dataset-final`, con las migraciones `20261211140000_lectura_solo_autenticados.sql` (anon sin acceso) y
+`20261215000000_lectores_autorizados.sql` (solo las cuentas de `tif.lectores` leen):
 
 ```bash
-# en utn-dataset-final, con la rama de la migración ya mergeada
-npx supabase login
-npx supabase link --project-ref hnplewfvcuvzedmrqzxm
-npx supabase db push --remote --dry-run      # muestra qué migraciones aplicaría
+npx supabase db push --remote --dry-run      # en este CLI, sin --remote apunta a la base local
 npx supabase db push --remote
 ```
 
-Además, el esquema `tif` tiene que estar en Project Settings → Data API → **Exposed schemas**.
+El esquema `tif` tiene que estar en Project Settings → Data API → **Exposed schemas**.
 
-Después de aplicarla, el test `test_anon_no_ve_la_clave_ni_los_errores` de `utn-dataset-final` falla a propósito:
-comprueba que anon pueda leer `v_operaciones`, y ahora no puede. Hay que actualizarlo para que pida error de permisos
-con anon y lea con un usuario autenticado.
+### 2. Cuentas
 
-### 2. Cerrar el registro y crear la cuenta del docente
-
-1. Authentication → **Sign In / Providers** → desactivar **Allow new users to sign up**. Así nadie puede crearse una
-   cuenta con la clave anon (que es pública).
-2. Authentication → **Users** → **Add user** → **Create new user**: email del docente, una contraseña segura y
-   **Auto Confirm User** activado (email confirmado). Pasale la contraseña por un canal privado.
-   Para entrar con un nombre de usuario en vez de un email, creá la cuenta como `usuario@tif.local` (por ejemplo
-   `admin2026@tif.local`): el login agrega `@tif.local` cuando lo que se escribe no tiene `@`.
+1. Authentication → **Sign In / Providers**: **Allow new users to sign up** desactivado.
+2. Authentication → **Users** → **Add user**: email confirmado y una contraseña larga y aleatoria. Para entrar con
+   nombre de usuario, creá la cuenta como `<usuario>@tif.local`: el login agrega `@tif.local` cuando lo que se escribe
+   no tiene `@`.
+3. Autorizala en el SQL Editor (las que existían al aplicar la migración ya están autorizadas):
+   `insert into tif.lectores (user_id) select id from auth.users where email = '<email>';`
 
 No se crean usuarios ni contraseñas desde el código, y ninguna credencial va a un repositorio.
 
-### 3. Deploy en Vercel
+### 3. Captcha (Cloudflare Turnstile)
 
-1. vercel.com → **Add New… → Project** → importar `MatiasArancibiaUI/utn-frontend-final`. Framework: Next.js (se
-   detecta solo); sin cambios en build ni output.
-2. **Environment Variables**: cargar `NEXT_PUBLIC_SUPABASE_URL` y `NEXT_PUBLIC_SUPABASE_ANON_KEY` para Production
-   (y Preview, si se usan previews).
-3. **Deploy**. Production sale de la rama por defecto del repo (`main`).
-4. En Supabase → Authentication → **URL Configuration**:
-   - **Site URL**: la URL de producción de Vercel, por ejemplo `https://utn-frontend-final.vercel.app`.
-   - **Redirect URLs**: la misma URL con `/**` y, si se usan previews, `https://*-<tu-equipo>.vercel.app/**`.
-5. Probar: abrir la URL sin sesión (tiene que llevar a `/login`), entrar con la cuenta del docente y cerrar sesión.
+1. Cloudflare → **Turnstile** → **Add widget**: hostname `utn-frontend-final.vercel.app` (y `localhost` si querés
+   probarlo en local), modo **Managed**. Te da una **Site Key** (pública) y una **Secret Key** (privada).
+2. Supabase → Authentication → **Attack Protection** → **Captcha protection**: activarlo, proveedor **Turnstile**, y
+   pegar la **Secret Key**. Desde ese momento Supabase rechaza cualquier login sin un token válido, aunque se llame a
+   la API directamente con la clave publishable.
+3. Vercel → Settings → Environment Variables: `NEXT_PUBLIC_TURNSTILE_SITE_KEY` con la **Site Key**, y volver a
+   desplegar.
 
-## Verificación hecha
+Hacé los pasos 2 y 3 juntos: con el captcha activo en Supabase y sin la Site Key en Vercel, nadie puede entrar.
 
-Contra Supabase local, con las migraciones, el seed y `dev/datos_prueba.sql`:
+### 4. Deploy en Vercel
 
-- Con anon, todas las tablas y vistas de `tif` dan error de permisos; con un usuario autenticado se leen, y
-  `operaciones.clave`, `ejecuciones.mensaje`, `origen` y `version_codigo` siguen dando error. `cargar_resultados` sigue
-  siendo solo de `service_role`. `supabase db lint` sin errores y `supabase db advisors` sin avisos de seguridad.
-- Los números del dashboard coinciden con el informe: 42 operaciones, 26 ganadoras, 61,9 % de acierto, −0,21 % de
-  resultado neto; reglas −0,21 / +0,13 / +2,17 / +2,20 / +2,07 %; mejor celda SL 15 % + TP 10 %, +3,15 %; validación
-  −2,31 % real contra −0,26 % con la regla (28 / 14 operaciones); MAE −9,9 % y −2,0 %; captura 76 %; alerta 8 de 10 y
-  3 de 21; modelos 69,0 / 76,2 / 83,9 / 71,0 % contra 61,9 / 61,9 / 64,5 / 64,5 %; 172 días de MEP.
-- `npm run lint` y `npm run build` sin errores; revisado en 1440 px y en mobile (iPhone 13).
+1. Environment Variables: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` y
+   `NEXT_PUBLIC_TURNSTILE_SITE_KEY` para Production (y Preview, si se usan previews).
+2. Production sale de la rama por defecto del repo. Las demás ramas generan previews.
+3. Supabase → Authentication → **URL Configuration**: Site URL con la URL de producción.
+4. Probar: abrir la URL sin sesión (tiene que llevar a `/login`), entrar con una cuenta autorizada y cerrar sesión.
+
+## Seguridad
+
+| Capa | Qué protege |
+|---|---|
+| Base (RLS) | `anon` no tiene acceso al esquema. Con sesión, solo las cuentas de `tif.lectores` ven filas. Nadie fuera de `service_role` escribe, ni lee `operaciones.clave` o `ejecuciones.mensaje`. Probado con pgTAP en `utn-dataset-final`. |
+| Supabase Auth | Registro cerrado, captcha Turnstile verificado por Supabase, límite de intentos por IP. |
+| Login | Valida la forma del usuario y el largo de la contraseña antes de llamar a Auth; un solo mensaje de error para todo (no revela si la cuenta existe ni si está autorizada); demora ante cada falla; si la cuenta no es lectora, cierra la sesión. Supabase Auth no arma SQL con lo que se escribe, así que no hay inyección posible. |
+| Sesión | Cookies `httpOnly` (JavaScript no puede leer el token), `Secure`, `SameSite=Lax`, que vencen a las 8 h sin actividad. El token se valida en cada request (`getClaims`). |
+| Navegador | CSP (solo scripts propios y de Turnstile; sin iframes, `<object>` ni formularios hacia otros sitios), HSTS, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`, `noindex`. |
+| Repositorio | Sin claves ni datos crudos; `.env*` y el estado de la CLI de Supabase ignorados. |

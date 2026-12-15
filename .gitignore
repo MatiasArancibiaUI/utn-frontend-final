@@ -40,3 +40,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# estado local de la CLI de Supabase (proyecto vinculado, versiones)
+supabase/.temp/

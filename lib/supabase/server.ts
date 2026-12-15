@@ -2,6 +2,7 @@ import "server-only";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import type { Database } from "@/types/database";
+import { endurecerCookie } from "./cookies";
 
 export const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 export const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -15,7 +16,7 @@ export async function crearCliente() {
       getAll: () => almacen.getAll(),
       setAll: (lista) => {
         try {
-          lista.forEach(({ name, value, options }) => almacen.set(name, value, options));
+          lista.forEach(({ name, value, options }) => almacen.set(name, value, endurecerCookie(options)));
         } catch {
           // Desde un Server Component no se pueden escribir cookies: el proxy refresca la sesión.
         }

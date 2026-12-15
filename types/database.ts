@@ -444,6 +444,7 @@ export type Database = {
     };
     Functions: {
       cargar_resultados: { Args: { p_datos: Json; p_ejecucion_id: number }; Returns: Json };
+      es_lector: { Args: never; Returns: boolean };
     };
     Enums: {
       [_ in never]: never;
